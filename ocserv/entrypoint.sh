@@ -3,23 +3,24 @@
 trap 'exit' TERM INT
 
 install -d -g users -m 0755 /tmp/ocserv
-rm -f /tmp/ocserv/ocserv.sock.* &>/dev/null
-ln -s /dev/shm/passwd /tmp/ocserv/passwd &>/dev/null
+rm -f /tmp/ocserv/ocserv.sock.* /tmp/ocserv/passwd &>/dev/null
+ln -fs /dev/shm/passwd /tmp/ocserv/passwd &>/dev/null
 cp -f /etc/ocserv/ocserv.conf /tmp/ocserv/ocserv.conf
 
 # Injecting the environment variables
-OCSERV_KEY=$(< /run/secrets/ocserv_key)
+OCSERV_KEY=$([[ -r /run/secrets/ocserv_key ]] && < /run/secrets/ocserv_key)
 CAMOUFLAGE=$([ -z "$OCSERV_KEY" ] && echo false || echo true)
 declare -a envs=(
     'DOMAIN'
-    'OCSERV_KEY'
-    'OCSERV_DTLS_PORT'
+    'TLS_PORT'
+    'DTLS_PORT'
     'OCSERV_IPV4_SUBNET'
     'OCSERV_IPV6_SUBNET'
     'OCSERV_CLIENTS_IPV6_CIDR'
-    'NGINX_IPV4'
+    'XRAY_IPV4'
     'BIND_IPV4'
     'BIND_IPV6'
+    'OCSERV_KEY'
     'CAMOUFLAGE'
 )
 for env in "${envs[@]}"; do

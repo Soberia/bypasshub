@@ -17,11 +17,12 @@ elif [[ $(< /tmp/bind/domain) != $DOMAIN ]]; then
 fi
 
 if [[ $ENABLE_AUTHORITATIVE_ZONE == true ]]; then
-    # Removing records for disabled profiles or invalid
+    # Removing records for disabled services or invalid
     # SNIs which is not part of the parent domain
-    for profile in 'xray' 'ocserv'; do
-        sni="${profile^^}_SNI"
-        if [[ $COMPOSE_PROFILES != *"$profile"* || ! ${!sni} =~ "$DOMAIN"$ ]]; then
+    for name in VLESS_TCP VLESS_XHTTP MASQUE HYSTERIA OCSERV; do
+        sni="${name}_SNI"
+        enable="ENABLE_${name}"
+        if [[ ${!enable} != true || ${!sni} != *".${DOMAIN}" ]]; then
             sed -i "/\$$sni\b/,+1d" /tmp/bind/db.forward
         fi
     done
@@ -38,15 +39,19 @@ fi
 # Injecting the environment variables
 declare -a envs=(
     'DOMAIN'
-    'XRAY_SNI'
+    'VLESS_TCP_SNI'
+    'VLESS_XHTTP_SNI'
+    'HYSTERIA_SNI'
+    'MASQUE_SNI'
     'OCSERV_SNI'
     'DNS_CACHE_SIZE'
     'DNS_IPV4'
     'DNS_IPV6'
     'PUBLIC_IPV4'
-    'IPV6_SUBNET'
     'BIND_IPV6'
-    'NGINX_IPV6'
+    'XRAY_IPV6'
+    'OCSERV_IPV6'
+    'IPV6_SUBNET'
 )
 for env in "${envs[@]}"; do
     if [[ $env == *"IPV6"* && ( $ENABLE_IPV6 != true || -z ${!env} ) ]]; then

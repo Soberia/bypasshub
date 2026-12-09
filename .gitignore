@@ -1,5 +1,12 @@
 .data
+.venv
 
 bypasshub/build
 bypasshub/bypasshub.egg-info
 bypasshub/**/*.py[cod]
+
+.env.local
+.env.*.local
+*.override.y*ml
+
+.devcontainer-lock.json

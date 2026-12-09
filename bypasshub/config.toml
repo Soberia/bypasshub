@@ -1,61 +1,88 @@
 [main]
-# The services to be enabled for managing.
-manage_xray = true
-manage_ocserv = true
+    request_timeout = 5.0 # seconds
 
-# The maximum allowed users to be created on the database.
-# Specifying Zero means unlimited.
-max_users = 0
-# The maximum allowed users to be created on the database
-# that have an active plan. A plan is considered active
-# when still has time and traffic.
-# Specifying Zero means unlimited.
-max_active_users = 0
+    # The timezone in IANA timezone format to use for
+    # displaying timestamps.
+    timezone = "UTC"
 
-# The connection timeout for communicating with the services.
-service_timeout = 3 # Second
-
-# The monitor procedure interval that tracks users traffic
-# usage and removes them from the services if they don't
-# have an active plan anymore.
-monitor_interval = 10 # Second
-# The services synchronization with the database interval.
-# This interval is calculated by multiplying this value to
-# the `monitor_interval`.
-# The synchronization is necessary when the database is
-# intended to be manually modified (or by other external
-# processes for example if the database is shared with
-# multiple servers) and to handle the reserved plans.
-monitor_passive_steps = 3
-# Whether to remove the users that doesn't exist on the
-# database but are active and connected to the services.
-monitor_zombies = true
-
-temp_path = "/tmp/bypasshub"
-xray_cdn_ips_path = "/tmp/xray/cdn-ips"
-xray_api_socket_path = "/tmp/xray/api.sock"
-occtl_broker_socket_path = "/tmp/ocserv/message-broker.sock"
-nginx_fallback_socket_path = "/tmp/nginx/fallback.sock"
+    data_path = "/var/lib/bypasshub"
+    temp_path = "/tmp/bypasshub"
 
 [log]
-# The log rotation backup size.
-# Specify Zero to disable log rotation.
-size = 10 # MiB
-level = "debug"
-store = true
-stdout_traceback = false
-path = "/var/log/bypasshub"
+    store = true
+    console_traceback = false
+    console_level = "info"
+    storage_level = "debug"
+
+    # The main log's total size (including backups).
+    # Specify zero to disable log rotation.
+    storage_size = 100 # MiB
+
+    # The size of a single log file before it rolls over.
+    storage_rotation_size = 5 # MiB
+
+    path = "/var/log/bypasshub"
 
 [database]
-# The database auto backup interval.
-# Specify Zero to disable auto backup.
-backup_interval = 86400 # Second
-path = "/var/lib/bypasshub/index.db"
+    # The database auto backup interval.
+    # Specify Zero to disable auto backup.
+    backup_interval = 86400 # seconds
+
+    # The maximum number of backup files to keep.
+    # Specify Zero to keep all backups.
+    maximum_backups = 30
+
+    # The minimum number of connections to maintain in the pool.
+    minimum_pool_size = 10
+
+[core]
+    # The services to be enabled for managing.
+    manage_xray = true
+    manage_ocserv = true
+
+    # The maximum allowed users to be created on the database.
+    # Specifying Zero means unlimited.
+    max_users = 0
+
+    # The maximum allowed users to be created on the database
+    # that have an active plan. A plan is considered active
+    # when still has time and traffic.
+    # Specifying Zero means unlimited.
+    max_active_users = 0
+
+    # The connection timeout for communicating with the services.
+    service_timeout = 3.0 # seconds
+
+    # The monitor procedure interval that tracks users traffic
+    # usage and removes them from the services if they don't
+    # have an active plan anymore.
+    monitor_interval = 10.0 # seconds
+
+    # The services synchronization with the database interval.
+    # This interval is calculated by multiplying this value to
+    # the `monitor_interval`.
+    # The synchronization is necessary when the database is
+    # intended to be manually modified (or by other external
+    # processes for example if the database is shared with
+    # multiple servers) and to handle the reserved plans.
+    monitor_passive_steps = 3
+
+    # Whether to remove the users that doesn't exist on the
+    # database but are active and connected to the services.
+    monitor_zombies = true
+
+    xray_api_socket_path = "/tmp/xray/api.sock"
+    xray_internal_socket_path = "/tmp/xray/internal.sock"
+    occtl_broker_socket_path = "/tmp/ocserv/message-broker.sock"
 
 [api]
-# The time that server should wait for requests to be
-# handled on server's shutdown.
-graceful_timeout = 15 # Second
-key = ""
-ui_icon = "https://github.com/Soberia/soberia.ir/raw/main/public/favicon.svg"
-socket_path = "/tmp/bypasshub/uvicorn.sock"
+    enable = true
+    ui = true
+
+    # The time that server should wait for requests to be
+    # handled on server's shutdown.
+    graceful_timeout = 10.0 # seconds
+
+    key = ""
+    base_root = "/api"
+    ui_icon_url = "https://github.com/Soberia/soberia.ir/raw/main/public/favicon.svg"

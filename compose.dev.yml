@@ -1,8 +1,13 @@
 services:
     bypasshub:
-        entrypoint: ["sleep", "infinity"]
         stop_grace_period: 5s
+        network_mode: !reset null
+        networks:
+            general:
+                ipv4_address: 192.168.100.6
         volumes:
             - ./bypasshub:/usr/local/src/bypasshub/bypasshub
-            - ./.git:/usr/local/src/bypasshub/.git:ro
-            - ./.gitignore:/usr/local/src/bypasshub/.gitignore:ro
+            - ./.vscode:/usr/local/src/bypasshub/.vscode
+            - ./.git:/usr/local/src/bypasshub/.git
+            - ./.gitignore:/usr/local/src/bypasshub/.gitignore
+        entrypoint: ["sleep", "infinity"]

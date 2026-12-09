@@ -1,12 +1,12 @@
 {
 	"name": "bypasshub-dev",
+	"service": "bypasshub",
+	"shutdownAction": "none",
+	"workspaceFolder": "/usr/local/src/bypasshub",
 	"dockerComposeFile": [
 		"compose.yml",
 		"compose.dev.yml"
 	],
-	"service": "bypasshub",
-	"shutdownAction": "none",
-	"workspaceFolder": "/usr/local/src/bypasshub",
 	"onCreateCommand": [
 		"pip",
 		"install",
@@ -19,25 +19,13 @@
 	"customizations": {
 		"vscode": {
 			"settings": {
-				"terminal.integrated.defaultProfile.linux": "bash",
-				"python.analysis.diagnosticSeverityOverrides": {
-					"reportImportCycles": "none"
-				},
-				"[python]": {
-					"editor.defaultFormatter": "charliermarsh.ruff"
-				},
-				"ruff.format.args": [
-					"--preview"
-				],
-				"ruff.lint.args": [
-					"--preview"
-				]
+				"terminal.integrated.defaultProfile.linux": "bash"
 			},
 			"extensions": [
 				"ms-python.python",
 				"charliermarsh.ruff",
-				"streetsidesoftware.code-spell-checker",
-				"yy0931.vscode-sqlite3-editor"
+				"yy0931.vscode-sqlite3-editor",
+				"streetsidesoftware.code-spell-checker"
 			]
 		}
 	}

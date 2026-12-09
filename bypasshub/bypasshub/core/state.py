@@ -1,22 +1,24 @@
+import os
 import time
 import logging
 from pathlib import Path
 from threading import Lock
-from typing import Optional
+from typing import Optional, Final, ClassVar
 from contextlib import suppress, contextmanager
 from multiprocessing import current_process
 from multiprocessing.process import AuthenticationString
 from multiprocessing.managers import SyncManager, DictProxy
 from collections.abc import Generator
 
-from .. import errors
+from . import errors
 from ..config import config
+from ..cleanup import Cleanup
 
-CLIENT_TIMEOUT = 3  # seconds
-CLIENT_RETRY_DELAY = 0.001  # seconds
-RESERVED_NAME = "_global_lock"
+CLIENT_TIMEOUT: Final[int] = 3  # seconds
+CLIENT_RETRY_DELAY: Final[float] = 0.001  # seconds
+RESERVED_NAME: Final[str] = "_global_lock"
 
-socket_path = Path(config["main"]["temp_path"]).joinpath("manager.sock")
+socket_path = Path(config["main"]["temp_path"]) / "manager.sock"
 logger = logging.getLogger(__name__)
 
 # Apparently, `SyncManager` doesn't read the authentication
@@ -34,10 +36,10 @@ class State[T]:
     """The process state synchronizer for sharing data between different processes.
 
     To properly reassign connection errors, all state interactions
-    should be wrapped inside of the ``self._access_state()`` method
+    should be wrapped inside of the ``_access_state()`` method
     which is a context manager protocol.
 
-    The ``self._state`` property should be used to modify the state.
+    The ``_state`` property should be used to modify the state.
 
     Attributes:
         `name`:
@@ -45,8 +47,8 @@ class State[T]:
             `ValueError` will be raised if value is reserved.
     """
 
-    __server_pid = None
-    _server_started = None
+    __server_pid: ClassVar[int | None] = None
+    _server_started: ClassVar[bool | None] = None
 
     def __init__(self, name: str | None = None) -> None:
         self.name = name
@@ -59,7 +61,7 @@ class State[T]:
         self._lock = _synchronizer.Lock
         self._state_proxy: DictProxy | None = None
         self._global_lock_proxy: Optional[Lock] = None
-        self._connected = None
+        self._connected: bool | None = None
 
     @contextmanager
     def _access_state(self, silent: bool | None = None) -> Generator[None, None, None]:
@@ -107,25 +109,6 @@ class State[T]:
         except Exception:
             self._connected = False
             raise
-
-    def run(self) -> None:
-        """Runs the process state synchronizer server.
-
-        Raises:
-            `RuntimeError`: When server is already running.
-        """
-        if State._server_started:
-            raise RuntimeError("Process state synchronizer server is already running")
-
-        if socket_path.is_socket():
-            socket_path.unlink(missing_ok=True)
-            logger.info("Removed the socket file from the previous session")
-
-        _synchronizer.start()
-        self._load_state()
-        State.__server_pid = current_process().pid
-        State._server_started = True
-        logger.debug("Process state synchronizer server is started")
 
     def connect(
         self, timeout: int = CLIENT_TIMEOUT, *, skip_retry: bool | None = None
@@ -176,6 +159,27 @@ class State[T]:
 
                     break
 
+    def run(self) -> None:
+        """Runs the process state synchronizer server.
+
+        Raises:
+            `RuntimeError`: When server is already running.
+        """
+        if State._server_started:
+            raise RuntimeError("Process state synchronizer server is already running")
+
+        if socket_path.is_socket():
+            socket_path.unlink(missing_ok=True)
+            logger.debug("Removed the socket file from the previous session")
+
+        Cleanup.add(self.close)
+        State.__server_pid = current_process().pid
+        State._server_started = True
+        _synchronizer.start()
+        os.chmod(socket_path, 0o600)
+        self._load_state()
+        logger.debug("Process state synchronizer server is started")
+
     def close(self) -> None:
         """Closes the process state synchronizer server.
 
@@ -207,7 +211,7 @@ class State[T]:
     def _state(self) -> T | None:
         """The state data.
 
-        Should be used inside the ``self._access_state()``
+        Should be used inside the ``_access_state()``
         context manager block.
         """
         return self._state_proxy.get(self.name, None)
@@ -222,7 +226,7 @@ class State[T]:
         The global process lock to prevent race conditions
         between processes when modify the state.
 
-        Should be used inside the ``self._access_state()``
+        Should be used inside the ``_access_state()``
         context manager block.
         """
         return self._global_lock_proxy

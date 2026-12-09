@@ -1,4 +1,9 @@
 services:
-    nginx:
+    xray:
         ports:
-            - ${OCSERV_DTLS_PORT:?}:$OCSERV_DTLS_PORT/udp
+            - ${DTLS_PORT:?}:${DTLS_PORT}/udp
+
+    ocserv:
+        ports:
+            - "[::]:${TLS_PORT:?}:$TLS_PORT/tcp"
+            - "[::]:${DTLS_PORT:?}:$DTLS_PORT/udp"

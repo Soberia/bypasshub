@@ -2,27 +2,27 @@ import asyncio
 import logging
 from threading import Lock
 from contextlib import suppress
-from typing import Self, Optional
 from datetime import datetime, timedelta
+from typing import ClassVar, Self, Optional
 from multiprocessing import current_process
 from collections.abc import Iterable
 
-from .xray import Xray
-from .users import Users
+from . import errors
 from .state import State
-from .openconnect import OpenConnect
-from .. import errors
-from ..utils import gather
+from .database import UsersRepository
+from .constants import ServiceState, ManagerReason
+from .types import ManagerState, Service, Credentials
+from .services.xray import Xray
+from .services.openconnect import OpenConnect
+from .. import utils
 from ..config import config
-from ..constants import ServiceState, ManagerReason
-from ..types import Credentials, ManagerState, Service
 
-manage_xray = config["main"]["manage_xray"]
-manage_ocserv = config["main"]["manage_ocserv"]
+manage_xray = config["core"]["manage_xray"]
+manage_ocserv = config["core"]["manage_ocserv"]
 logger = logging.getLogger(__name__)
 
 
-class Manager(Users, State[ManagerState]):
+class Manager(State[ManagerState]):
     """The interface to manage the users on the services and database.
 
     Attributes:
@@ -34,17 +34,27 @@ class Manager(Users, State[ManagerState]):
             if could not establish a connection to the server after passed
             period of time.
             It's possible to retry to establish the connection with
-            ``self.connect()`` method if the operation has failed.
+            ``connect()`` method if the operation has failed.
+
+        `users_repository`:
+            The users repository to use.
+            If omitted, a pooled repository is created.
     """
 
-    __pid = None
-    _async_locks = {}
+    __pid: ClassVar[int | None] = None
+    _async_locks: ClassVar[dict[str, asyncio.Lock]] = {}
 
-    def __init__(self, *, skip_retry: bool | None = None) -> None:
-        super().__init__()
-        self._skip_retry = skip_retry
-        self._xray = None
-        self._openconnect = None
+    def __init__(
+        self,
+        *,
+        skip_retry: bool | None = None,
+        users_repository: UsersRepository | None = None,
+    ) -> None:
+        self._repository = users_repository or UsersRepository()
+
+        self._is_closed = False
+        self._xray: Xray | None = None
+        self._openconnect: OpenConnect | None = None
         self._services: list[Service] = []
         if manage_xray:
             self._xray = Xray()
@@ -64,13 +74,23 @@ class Manager(Users, State[ManagerState]):
                 Manager._async_locks.clear()
 
         State.__init__(self, __name__)
-        super().connect(skip_retry=self._skip_retry)
+        State.connect(self, skip_retry=skip_retry)
 
     async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *exception) -> None:
         await self.close()
+
+    async def _has_active_plan(self, username: str) -> bool:
+        return await self._repository.execute(
+            self._repository.has_active_plan, username
+        )
+
+    async def _get_credentials(self, username: str) -> Credentials:
+        return await self._repository.execute(
+            self._repository.get_credentials, username
+        )
 
     def _load_state(self) -> None:
         super()._load_state()
@@ -81,17 +101,19 @@ class Manager(Users, State[ManagerState]):
         # process lock is needed to be acquired. Otherwise, without an
         # asynchronous lock, the acquired process lock will never release
         # and all the involved processes hang forever due to deadlocks.
-        username = None
+        username: str | None = None
         with self._access_state():
             with self._global_lock:
                 if not self._state:
                     self._state = self._dict()
                     self._state["reasons"] = self._dict()
                     self._state["users"] = self._dict()
-                    self._add_user_state((username := self.usernames), synced=True)
+                    self._add_user_state(
+                        (username := self._repository.get_usernames()), synced=True
+                    )
 
         if not (async_locks := Manager._async_locks):
-            for username in username or self.usernames:
+            for username in username or self._repository.get_usernames():
                 async_locks[username] = asyncio.Lock()
 
     def _add_user_state(
@@ -109,8 +131,8 @@ class Manager(Users, State[ManagerState]):
         async_locks = Manager._async_locks
         service_names = [service.NAME for service in self._services]
         for username in usernames:
-            async_locks[username] = asyncio.Lock()
-            has_active_plan = self.has_active_plan(username)
+            async_locks.setdefault(username, asyncio.Lock())
+            has_active_plan = self._repository.has_active_plan(username)
             _service_state = (
                 service_state
                 if service_state is not None
@@ -172,7 +194,7 @@ class Manager(Users, State[ManagerState]):
             ):
                 return
 
-        modify_state = None
+        modify_state: bool | None = None
         try:
             await service.add_user(username, uuid)
         except errors.UserExistError:
@@ -190,9 +212,9 @@ class Manager(Users, State[ManagerState]):
         finally:
             if modify_state:
                 with self._access_state(silent):
-                    self._state["users"][username]["services"][
-                        service.NAME
-                    ] = ServiceState.ADDED
+                    self._state["users"][username]["services"][service.NAME] = (
+                        ServiceState.ADDED
+                    )
 
     async def _delete_user_by_service(
         self,
@@ -209,7 +231,7 @@ class Manager(Users, State[ManagerState]):
             ):
                 return
 
-        modify_state = None
+        modify_state: bool | None = None
         try:
             await service.delete_user(username)
         except errors.UserNotExistError:
@@ -228,9 +250,9 @@ class Manager(Users, State[ManagerState]):
         finally:
             if modify_state:
                 with self._access_state(silent):
-                    self._state["users"][username]["services"][
-                        service.NAME
-                    ] = ServiceState.DELETED
+                    self._state["users"][username]["services"][service.NAME] = (
+                        ServiceState.DELETED
+                    )
 
     async def _add_user(
         self,
@@ -249,8 +271,8 @@ class Manager(Users, State[ManagerState]):
                     process_lock.acquire()
 
             if exceptions := (
-                await gather(
-                    [
+                await utils.gather(
+                    *[
                         self._add_user_by_service(
                             service, username, uuid, reason, silent
                         )
@@ -292,8 +314,8 @@ class Manager(Users, State[ManagerState]):
                     process_lock.acquire()
 
             if exceptions := (
-                await gather(
-                    [
+                await utils.gather(
+                    *[
                         self._delete_user_by_service(service, username, reason, silent)
                         for service in self._services
                     ]
@@ -325,7 +347,9 @@ class Manager(Users, State[ManagerState]):
 
     async def _sync(self) -> bool:
         synced = False
-        current_usernames = self.usernames
+        current_usernames = await self._repository.execute(
+            self._repository.get_usernames
+        )
         with self._access_state():
             users = self._state["users"]
             reasons = self._state["reasons"]
@@ -340,53 +364,60 @@ class Manager(Users, State[ManagerState]):
 
             for username in current_usernames:
                 method = args = None
-                has_active_plan = self.has_active_plan(username)
-                user = users.get(username, None)
-                if user and user["synced"]:
-                    # User is existed
-                    had_active_plan = user["has_active_plan"]
-                    if had_active_plan:
-                        if not has_active_plan:
-                            if not self.activate_reserved_plan(username):
-                                method = self._delete_user
-                                args = (ManagerReason.EXPIRED_PLAN,)
-                            else:
-                                synced = True
-                    elif has_active_plan:
-                        method = self._add_user
-                        args = (
-                            self.get_credentials(username)["uuid"],
-                            reasons.get(username, ManagerReason.UPDATED_PLAN),
-                        )
-                    elif self.activate_reserved_plan(username):
-                        reasons[username] = ManagerReason.RESERVED_PLAN
-                        method = self._add_user
-                        args = (
-                            self.get_credentials(username)["uuid"],
-                            ManagerReason.RESERVED_PLAN,
-                        )
-                else:
-                    # User is added
-                    if has_active_plan:
-                        method = self._add_user
-                        args = (
-                            self.get_credentials(username)["uuid"],
-                            reasons.get(username, ManagerReason.SYNCHRONIZATION),
-                        )
-                    elif self.activate_reserved_plan(username):
-                        reasons[username] = ManagerReason.RESERVED_PLAN
-                        method = self._add_user
-                        args = (
-                            self.get_credentials(username)["uuid"],
-                            ManagerReason.RESERVED_PLAN,
-                        )
+                async with self._get_async_lock(username):
+                    has_active_plan = await self._has_active_plan(username)
+                    user = users.get(username, None)
+                    if user and user["synced"]:
+                        # User is existed
+                        had_active_plan = user["has_active_plan"]
+                        if had_active_plan:
+                            if not has_active_plan:
+                                if not await self._repository.execute(
+                                    self._repository.activate_reserved_plan, username
+                                ):
+                                    method = self._delete_user
+                                    args = (ManagerReason.EXPIRED_PLAN,)
+                                else:
+                                    synced = True
+                        elif has_active_plan:
+                            method = self._add_user
+                            args = (
+                                (await self._get_credentials(username))["uuid"],
+                                reasons.get(username, ManagerReason.UPDATED_PLAN),
+                            )
+                        elif await self._repository.execute(
+                            self._repository.activate_reserved_plan, username
+                        ):
+                            reasons[username] = ManagerReason.RESERVED_PLAN
+                            method = self._add_user
+                            args = (
+                                (await self._get_credentials(username))["uuid"],
+                                ManagerReason.RESERVED_PLAN,
+                            )
+                    else:
+                        # User is added
+                        if has_active_plan:
+                            method = self._add_user
+                            args = (
+                                (await self._get_credentials(username))["uuid"],
+                                reasons.get(username, ManagerReason.SYNCHRONIZATION),
+                            )
+                        elif await self._repository.execute(
+                            self._repository.activate_reserved_plan, username
+                        ):
+                            reasons[username] = ManagerReason.RESERVED_PLAN
+                            method = self._add_user
+                            args = (
+                                (await self._get_credentials(username))["uuid"],
+                                ManagerReason.RESERVED_PLAN,
+                            )
 
                 if method:
                     await method(username, *args)
                     synced = True
 
         if synced:
-            self.generate_list()
+            await self._repository.execute(self._repository.generate_list)
 
         return synced
 
@@ -419,14 +450,17 @@ class Manager(Users, State[ManagerState]):
                 The created user's credentials will be stored in the `payload`
                 attribute.
         """
-        credentials = super().add_user(username)
+        credentials = await self._repository.execute(
+            self._repository.add_user, username
+        )
         username = credentials["username"]
-        error = None
+        error: Exception | None = None
+
         try:
             await self._add_user(**credentials, silent=True)
         except ExceptionGroup as _error:
             if not force:
-                super().delete_user(username)
+                await self._repository.execute(self._repository.delete_user, username)
                 with suppress(Exception):
                     await self._delete_user(username, permanently=True, silent=True)
                 logger.error(f"Failed to create user '{username}'")
@@ -436,7 +470,7 @@ class Manager(Users, State[ManagerState]):
                 cause=_error,
                 payload=credentials,
             )
-            logger.warning(repr(error))
+            logger.warning(str(error))
 
         logger.info(f"User '{username}' is created")
         if error:
@@ -464,25 +498,26 @@ class Manager(Users, State[ManagerState]):
                 When failed to delete the user from the services.
                 This will only be raised if the `force` parameter sets to `True`.
         """
-        username = self.validate_username(username)
-        if not self._is_exist(username):
+        username = self._repository.validate_username(username)
+        if not await self._repository.execute(self._repository.is_exist, username):
             raise errors.UserNotExistError(username)
 
-        error = None
+        error: Exception | None = None
         try:
             await self._delete_user(username, permanently=True, silent=True)
         except ExceptionGroup as _error:
             if not force:
                 with suppress(Exception):
-                    await self._add_user(**self.get_credentials(username), silent=True)
+                    credentials = await self._get_credentials(username)
+                    await self._add_user(**credentials, silent=True)
                 logger.error(f"Failed to delete user '{username}'")
                 raise _error
             error = errors.SynchronizationError(
                 f"Failed to delete user '{username}' from the services", cause=_error
             )
-            logger.warning(repr(error))
+            logger.warning(str(error))
 
-        super().delete_user(username)
+        await self._repository.execute(self._repository.delete_user, username)
         logger.info(f"User '{username}' is deleted")
         if error:
             raise error
@@ -531,33 +566,44 @@ class Manager(Users, State[ManagerState]):
             ``errors.SynchronizationError``:
                 When failed to reflect the plan updates to the services.
         """
-        username = self.validate_username(username)
-        had_active_plan = self.has_active_plan(username)
+        username = self._repository.validate_username(username)
         set_extra_traffic = extra_traffic is not None or reset_extra_traffic is not None
-        if not (
-            set_extra_traffic
-            and all(
-                parameter is None
-                for parameter in (start_date, duration, traffic, preserve_traffic_usage)
-            )
-        ):
-            self.set_plan(
-                username,
-                id=id,
-                start_date=start_date,
-                duration=duration,
-                traffic=traffic,
-                preserve_traffic_usage=preserve_traffic_usage,
-            )
-        if set_extra_traffic:
-            self.set_plan_extra_traffic(
-                username,
-                id=id,
-                extra_traffic=(None if reset_extra_traffic is True else extra_traffic),
-            )
-        has_active_plan = self.has_active_plan(username)
+        async with self._get_async_lock(username):
+            had_active_plan = await self._has_active_plan(username)
+            if not (
+                set_extra_traffic
+                and all(
+                    parameter is None
+                    for parameter in (
+                        start_date,
+                        duration,
+                        traffic,
+                        preserve_traffic_usage,
+                    )
+                )
+            ):
+                await self._repository.execute(
+                    self._repository.set_plan,
+                    username,
+                    id=id,
+                    start_date=start_date,
+                    duration=duration,
+                    traffic=traffic,
+                    preserve_traffic_usage=preserve_traffic_usage,
+                )
+            if set_extra_traffic:
+                await self._repository.execute(
+                    self._repository.set_plan_extra_traffic,
+                    username,
+                    id=id,
+                    extra_traffic=(
+                        None if reset_extra_traffic is True else extra_traffic
+                    ),
+                )
+            has_active_plan = await self._has_active_plan(username)
 
-        error = reflected = None
+        error: Exception | None = None
+        reflected: bool | None = None
         try:
             if had_active_plan:
                 if not has_active_plan:
@@ -567,7 +613,7 @@ class Manager(Users, State[ManagerState]):
                     reflected = True
             elif has_active_plan:
                 await self._add_user(
-                    *self.get_credentials(username).values(),
+                    *(await self._get_credentials(username)).values(),
                     ManagerReason.UPDATED_PLAN,
                     silent=True,
                 )
@@ -577,7 +623,7 @@ class Manager(Users, State[ManagerState]):
                 f"Failed to reflect plan update to the services for user '{username}'",
                 cause=_error,
             )
-            logger.warning(repr(error))
+            logger.warning(str(error))
             raise error
         finally:
             logger.info(
@@ -619,8 +665,30 @@ class Manager(Users, State[ManagerState]):
 
     async def close(self) -> None:
         """Closes the connections to the services and database."""
-        for service in self._services:
-            if hasattr(service, "close"):
-                await service.close()
+        if not self._is_closed:
+            for service in self._services:
+                if hasattr(service, "close"):
+                    await service.close()
 
-        super().close()
+            self._repository.close()
+            self._is_closed = True
+
+    @property
+    def repository(self) -> UsersRepository:
+        """The users repository instance in use."""
+        return self._repository
+
+    @property
+    def xray(self) -> Xray | None:
+        """The `Xray-core` service instance in use."""
+        return self._xray
+
+    @property
+    def openconnect(self) -> OpenConnect | None:
+        """The `OpenConnect` service instance in use."""
+        return self._openconnect
+
+    @property
+    def is_closed(self) -> bool:
+        """Whether the connections to the services and database are closed."""
+        return self._is_closed

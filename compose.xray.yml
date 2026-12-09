@@ -1,0 +1,4 @@
+services:
+    xray:
+        ports:
+            - ${QUIC_PORT:?}:${QUIC_PORT}/udp

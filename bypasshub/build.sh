@@ -3,11 +3,24 @@
 set -e
 shopt -s globstar
 
-wget https://github.com/XTLS/Xray-core/archive/refs/tags/v$XRAY_VERSION.tar.gz
+package=xray_rpc
+grpcio_version=$(
+    sed -nE 's/^[[:space:]]*"grpcio==([^"]+)".*/\1/p' \
+    /usr/local/src/bypasshub/bypasshub/pyproject.toml
+)
+
+python - <<EOF
+import urllib.request as u
+
+u.urlretrieve(
+    "https://github.com/XTLS/Xray-core/archive/refs/tags/v$XRAY_VERSION.tar.gz",
+    "v$XRAY_VERSION.tar.gz",
+)
+EOF
 tar xf v$XRAY_VERSION.tar.gz
 
-package=xray_rpc
 mkdir $package
+pip install --no-cache-dir "grpcio-tools==$grpcio_version"
 pip install --no-cache-dir --editable /usr/local/src/bypasshub/bypasshub/
 python -m grpc_tools.protoc \
     --python_out $package \
@@ -16,7 +29,7 @@ python -m grpc_tools.protoc \
     Xray-core-$XRAY_VERSION/**/*.proto
 
 # The `protobuf` doesn't support relative imports in generated modules.
-# Therefor, relative import statements should be replaced with absolute import.
+# Therefore, relative import statements should be replaced with absolute import.
 # See https://github.com/protocolbuffers/protobuf/issues/1491
 sed -i -E \
     -e "s/(from\s+)(.*)(pb2)$/\1$package.\2\3/g" \
@@ -37,4 +50,5 @@ packages = ['$package']
 EOF
 
 pip install .
+pip uninstall -y grpcio-tools
 mv $package /usr/local/lib/python*/site-packages

@@ -1,7 +1,7 @@
 import asyncio
 import logging
-from typing import Any
 from pathlib import Path
+from typing import Any, Final
 from contextlib import suppress
 
 import orjson
@@ -9,13 +9,13 @@ import orjson
 from .base import BaseService
 from .. import errors
 from ..types import Traffic
-from ..config import config
 from ..constants import OpenConnectService
+from ...config import config
 
-RETRY_DELAY = 0.01  # seconds
+RETRY_DELAY: Final[float] = 0.01  # seconds
 
-timeout = config["main"]["service_timeout"]
-broker_socket_path = Path(config["main"]["occtl_broker_socket_path"])
+timeout = config["core"]["service_timeout"]
+broker_socket_path = Path(config["core"]["occtl_broker_socket_path"])
 logger = logging.getLogger(__name__)
 
 
@@ -29,20 +29,20 @@ class OpenConnect(BaseService):
             service to be finished. After that, ``errors.OpenConnectTimeoutError``
             will be raised.
             `ValueError` will be raised if value is not a positive number.
-            The default value is equal to `service_timeout` property of the
+            The default value is equal to ``service_timeout`` property of the
             configuration file.
     """
 
     NAME = OpenConnectService.NAME
     ALIAS = OpenConnectService.ALIAS
 
-    def __init__(self, timeout: int | float = timeout) -> None:
+    def __init__(self, timeout: float = timeout) -> None:
         self.timeout = timeout
         if self.timeout <= 0:
             raise ValueError("The 'timeout' parameter should be greater than zero")
 
-        self._last_boot = None
-        self._traffic_loaded = None
+        self._last_boot: str | None = None
+        self._traffic_loaded: bool | None = None
         self._traffic = {}
 
     async def _exec(self, command: str) -> Any:
@@ -128,7 +128,7 @@ class OpenConnect(BaseService):
                     self._traffic_loaded = False
                     raise
         elif await self._is_restarted():
-            # The `OpenConnect` process is restarted.
+            # The `OpenConnect` process is restarted
             self._traffic.clear()
 
         stats = {}

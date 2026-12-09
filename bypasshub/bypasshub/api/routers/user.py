@@ -1,21 +1,19 @@
 from uuid import uuid4
+from types import NoneType
+from http import HTTPStatus
 from typing import Annotated
 from datetime import datetime, timedelta
 
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, Query, Body
-from starlette.status import (
-    HTTP_200_OK,
-    HTTP_400_BAD_REQUEST,
-    HTTP_500_INTERNAL_SERVER_ERROR,
-)
 
+from ..types import HTTPSerializedError
 from ..utils import value_error_converter
 from ..dependencies import get_manager, validate_username
-from ... import errors
-from ...managers import Manager
+from ...core import errors
 from ...utils import current_time
-from ...types import HTTPSerializedError, Credentials
+from ...core.manager import Manager
+from ...core.types import Credentials
 
 router = APIRouter(prefix="/user")
 
@@ -35,7 +33,7 @@ user_not_exist_example = {
 }
 
 user_not_exist_response_model = {
-    HTTP_400_BAD_REQUEST: {
+    HTTPStatus.BAD_REQUEST: {
         "model": HTTPSerializedError,
         "content": {"application/json": {"examples": user_not_exist_example}},
     },
@@ -48,8 +46,8 @@ class PlanRequest(BaseModel):
         Field(
             alias="start-date",
             description=(
-                "The plan start date in `ISO 8601` format or `UNIX timestamp`."
-                " If not specified, no time restriction will be applied."
+                "The plan start date in `ISO 8601` format or `UNIX timestamp`. "
+                "If not specified, no time restriction will be applied."
             ),
         ),
     ] = None
@@ -61,8 +59,8 @@ class PlanRequest(BaseModel):
         Field(
             alias="traffic",
             description=(
-                "The plan traffic limit in bytes."
-                " If not specified, no traffic restriction will be applied."
+                "The plan traffic limit in bytes. "
+                "If not specified, no traffic restriction will be applied."
             ),
         ),
     ] = None
@@ -71,9 +69,9 @@ class PlanRequest(BaseModel):
         Field(
             alias="extra-traffic",
             description=(
-                "The plan extra traffic limit in bytes."
-                " If user's plan traffic limit is reached,"
-                " this value will be consumed for managing the user's traffic usage."
+                "The plan extra traffic limit in bytes. "
+                "If user's plan traffic limit is reached, "
+                "this value will be consumed for managing the user's traffic usage."
             ),
         ),
     ] = None
@@ -85,8 +83,8 @@ class ReservedPlanRequest(BaseModel):
         Field(
             alias="duration",
             description=(
-                "The reserved plan duration in seconds."
-                " If not specified, no time restriction will be applied."
+                "The reserved plan duration in seconds. "
+                "If not specified, no time restriction will be applied."
             ),
         ),
     ] = None
@@ -95,8 +93,8 @@ class ReservedPlanRequest(BaseModel):
         Field(
             alias="traffic",
             description=(
-                "The reserved plan traffic limit in bytes."
-                " If not specified, no traffic restriction will be applied."
+                "The reserved plan traffic limit in bytes. "
+                "If not specified, no traffic restriction will be applied."
             ),
         ),
     ] = None
@@ -108,7 +106,7 @@ class ReservedPlanRequest(BaseModel):
     summary="Adds a user",
     response_description="The credentials of created user",
     responses={
-        HTTP_200_OK: {
+        HTTPStatus.OK: {
             "model": Credentials,
             "content": {
                 "application/json": {
@@ -120,7 +118,7 @@ class ReservedPlanRequest(BaseModel):
                 }
             },
         },
-        HTTP_400_BAD_REQUEST: {
+        HTTPStatus.BAD_REQUEST: {
             "model": HTTPSerializedError,
             "content": {
                 "application/json": {
@@ -148,7 +146,7 @@ class ReservedPlanRequest(BaseModel):
                 }
             },
         },
-        HTTP_500_INTERNAL_SERVER_ERROR: {
+        HTTPStatus.INTERNAL_SERVER_ERROR: {
             "model": HTTPSerializedError,
             "content": {
                 "application/json": {
@@ -185,15 +183,15 @@ async def add(
         bool,
         Query(
             description=(
-                "Force the creation of the user. If not specified or `false` provided,"
-                " the created user in the database would only be kept if user also"
-                " successfully added to the services. Otherwise, if `true` provided,"
-                " and it's not possible to add the user to the services for example"
-                " due to a timeout error, the user would be added to the database"
-                " anyway. However, HTTP 500 error will be returned to indicate the"
-                " cause of the synchronization problem with services."
-                " The created user's credentials will be stored in the `payload`"
-                " property of returned `HTTPSerializedError` response error."
+                "Force the creation of the user. If not specified or `false` provided, "
+                "the created user in the database would only be kept if user also "
+                "successfully added to the services. Otherwise, if `true` provided, "
+                "and it's not possible to add the user to the services for example "
+                "due to a timeout error, the user would be added to the database "
+                "anyway. However, HTTP 500 error will be returned to indicate the "
+                "cause of the synchronization problem with services. "
+                "The created user's credentials will be stored in the `payload` "
+                "property of returned `HTTPSerializedError` response error."
             )
         ),
     ] = None,
@@ -207,7 +205,7 @@ async def add(
     summary="Deletes a user",
     responses={
         **user_not_exist_response_model,
-        HTTP_500_INTERNAL_SERVER_ERROR: {
+        HTTPStatus.INTERNAL_SERVER_ERROR: {
             "model": HTTPSerializedError,
             "content": {
                 "application/json": {
@@ -236,17 +234,17 @@ async def delete(
         bool,
         Query(
             description=(
-                "Force the deleting of the user. If not specified or `false` provided,"
-                " the user would only be deleted from the database if user was also"
-                " successfully deleted from the services. Otherwise, if `true` provided,"
-                " and it's not possible to delete the user from the services for example"
-                " due to a timeout error, the user would be deleted from the database"
-                " anyway. However, HTTP 500 error will be returned to indicate the"
-                " cause of the synchronization problem with services."
+                "Force the deleting of the user. If not specified or `false` provided, "
+                "the user would only be deleted from the database if user was also "
+                "successfully deleted from the services. Otherwise, if `true` provided, "
+                "and it's not possible to delete the user from the services for example "
+                "due to a timeout error, the user would be deleted from the database "
+                "anyway. However, HTTP 500 error will be returned to indicate the "
+                "cause of the synchronization problem with services."
             )
         ),
     ] = None,
-) -> "None":
+) -> NoneType:
     await manager.delete_user(username, force=force)
 
 
@@ -255,7 +253,7 @@ async def delete(
     tags=["user"],
     summary="Updates the user's plan",
     responses={
-        HTTP_400_BAD_REQUEST: {
+        HTTPStatus.BAD_REQUEST: {
             "model": HTTPSerializedError,
             "content": {
                 "application/json": {
@@ -270,7 +268,7 @@ async def delete(
                 }
             },
         },
-        HTTP_500_INTERNAL_SERVER_ERROR: {
+        HTTPStatus.INTERNAL_SERVER_ERROR: {
             "model": HTTPSerializedError,
             "content": {
                 "application/json": {
@@ -298,8 +296,8 @@ async def update_plan(
         int | None,
         Query(
             description=(
-                "The identifier related to this plan update that would be"
-                " stored in the database plan history table."
+                "The identifier related to this plan update that would be "
+                "stored in the database plan history table."
             )
         ),
     ] = None,
@@ -339,7 +337,7 @@ async def update_plan(
             description="Do not reset the recorded traffic usage from the previous plan.",
         ),
     ] = None,
-) -> "None":
+) -> NoneType:
     try:
         await manager.update_plan(
             username,
@@ -360,7 +358,7 @@ async def update_plan(
     tags=["user"],
     summary="Updates the user's reserved plan",
     responses={
-        HTTP_400_BAD_REQUEST: {
+        HTTPStatus.BAD_REQUEST: {
             "model": HTTPSerializedError,
             "content": {
                 "application/json": {
@@ -387,8 +385,8 @@ async def update_reserved_plan(
         int | None,
         Query(
             description=(
-                "The identifier related to this plan update that would be"
-                " stored in the database plan history table."
+                "The identifier related to this plan update that would be "
+                "stored in the database plan history table."
             )
         ),
     ] = None,
@@ -415,12 +413,15 @@ async def update_reserved_plan(
         bool,
         Query(description="Remove the reserved plan."),
     ] = None,
-) -> "None":
+) -> NoneType:
     if remove:
-        manager.unset_reserved_plan(username)
+        await manager.repository.execute(
+            manager.repository.unset_reserved_plan, username
+        )
     else:
         try:
-            manager.set_reserved_plan(
+            await manager.repository.execute(
+                manager.repository.set_reserved_plan,
                 username,
                 id=id,
                 duration=reserved_plan.plan_duration,
@@ -440,5 +441,5 @@ async def reset_total_traffic(
     manager: Annotated[Manager, Depends(get_manager)],
     *,
     username: Annotated[str, Depends(validate_username)],
-) -> "None":
-    manager.reset_total_traffic(username)
+) -> NoneType:
+    await manager.repository.execute(manager.repository.reset_total_traffic, username)

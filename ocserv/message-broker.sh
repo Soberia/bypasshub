@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-PASSWD=/tmp/ocserv/passwd
+PASSWD=/dev/shm/passwd
 OCCTL_SOCK=/tmp/ocserv/occtl.sock
 
 function is_exist() {
@@ -14,7 +14,7 @@ function add_user() {
 
 function delete_user() {
     ! is_exist $1 && return 4
-    occtl --socket-file $OCCTL_SOCK disconnect user $1 &>/dev/null
+    occtl --socket-file $OCCTL_SOCK terminate user $1 &>/dev/null
     ocpasswd --passwd $PASSWD --delete $1
 }
 

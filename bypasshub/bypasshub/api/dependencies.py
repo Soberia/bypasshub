@@ -2,16 +2,12 @@ from typing import Annotated
 
 from fastapi import Request, Query
 
-from ..managers import Manager
-from ..managers.users import (
-    username_pattern,
-    USERNAME_MIN_LENGTH,
-    USERNAME_MAX_LENGTH,
-)
+from ..core.manager import Manager
+from ..core.database import username_pattern, USERNAME_MIN_LENGTH, USERNAME_MAX_LENGTH
 
 
 def get_manager(request: Request) -> Manager:
-    """Returns the manager."""
+    """Returns the manager instance."""
     return request.app.state.manager
 
 

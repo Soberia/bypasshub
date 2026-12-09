@@ -1,9 +1,12 @@
 import re
+from textwrap import dedent
 from typing import Annotated
 from secrets import compare_digest
 
+import orjson
+
 from fastapi import Request, Security
-from fastapi.responses import JSONResponse
+from fastapi.responses import Response
 from fastapi.security import APIKeyQuery, APIKeyHeader
 from fastapi.openapi.docs import get_swagger_ui_html
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
@@ -17,8 +20,7 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
 
     The API key could be provided as a query parameter or as a header.
     The query parameter and header names that should be included in the
-    request is respectively equal to the ``self.query`` and ``self.header``
-    properties.
+    request is respectively equal to the ``query`` and ``header`` properties.
 
     If the provided key is valid, the response will be returned.
     Otherwise, HTTP 404 error will be returned as response instead.
@@ -35,8 +37,8 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
-    ) -> JSONResponse:
-        root_path = request.app.root_path.rstrip()
+    ) -> Response:
+        root_path = request.scope.get("root_path", "").rstrip("/")
         for method in (self._api_key_query, self._api_key_header):
             api_key = await method(request)
             if api_key is not None and compare_digest(
@@ -62,15 +64,42 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
                         ),
                         title=request.app.title,
                         swagger_ui_parameters=parameters,
-                        swagger_favicon_url=config["api"]["ui_icon"],
+                        swagger_favicon_url=config["api"]["ui_icon_url"],
                     )
 
-                    # Removing the string quotes because the value is a function.
-                    # After the modification, the `content-length` header also
-                    # should be corrected to represent the correct size.
+                    # Removing the string quotes because the value is a function
                     response.body = re.sub(
-                        b'("onComplete": )"(.*)"', b"\\1\\2", response.body
+                        rb'("onComplete": )("(?:[^"\\]|\\.)*")',
+                        lambda match: (
+                            match.group(1) + orjson.loads(match.group(2)).encode()
+                        ),
+                        response.body,
                     )
+
+                    # Adding a dark theme to the Swagger UI
+                    # and removing the leading whitespace
+                    response.body = re.sub(
+                        rb"(?m)^\s+",
+                        b"",
+                        response.body.replace(
+                            b"</body>",
+                            dedent(
+                                """
+                                <style>
+                                @media (prefers-color-scheme: dark) {
+                                    body {background: #121212}
+                                    .swagger-ui {filter: invert(90%) hue-rotate(180deg)}
+                                    .swagger-ui .microlight {filter: invert(100%) hue-rotate(180deg)}
+                                }
+                                </style>
+                                </body>
+                                """
+                            ).encode(),
+                        ),
+                    )
+
+                    # After the modification, the `content-length` header
+                    # also should be corrected to represent the correct size
                     response.headers["content-length"] = str(len(response.body))
 
                     return response

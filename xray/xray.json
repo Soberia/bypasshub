@@ -1,13 +1,16 @@
 {
   "log": {
-    "loglevel": "warning",
+    "loglevel": "info",
     "access": "none",
     "dnsLog": false
   },
   "stats": {},
   "api": {
     "tag": "api",
-    "services": ["HandlerService", "StatsService"]
+    "services": [
+      "HandlerService",
+      "StatsService"
+    ]
   },
   "dns": {
     "disableCache": true,
@@ -30,46 +33,172 @@
         "outboundTag": "api"
       },
       {
-        "port": 53,
+        "inboundTag": ["internal"],
+        "outboundTag": "freedom"
+      },
+      {
+        "outboundTag": "bind",
         "network": "tcp,udp",
-        "outboundTag": "bind"
+        "port": 53
+      },
+      {
+        "inboundTag": [
+          "entry-tcp",
+          "entry-quic"
+        ],
+        "outboundTag": "masque",
+        "network": "tcp,udp",
+        "domain": ["domain:$MASQUE_SNI"]
+      },
+      {
+        "inboundTag": ["entry-quic"],
+        "outboundTag": "hysteria",
+        "network": "udp",
+        "protocol": ["quic"]
+      },
+      {
+        "inboundTag": ["entry-dtls"],
+        "outboundTag": "ocserv-udp",
+        "network": "udp"
+      },
+      {
+        "inboundTag": ["entry-tcp"],
+        "outboundTag": "ocserv-tcp",
+        "network": "tcp",
+        "domain": ["domain:$OCSERV_SNI"]
+      },
+      {
+        "inboundTag": ["entry-tcp"],
+        "outboundTag": "vless",
+        "network": "tcp"
       }
     ]
   },
   "inbounds": [
     {
       "tag": "api",
-      "protocol": "dokodemo-door",
-      "listen": "/tmp/xray/api.sock,766",
+      "protocol": "tunnel",
+      "listen": "/tmp/xray/api.sock,666",
       "settings": {
         "address": "",
         "network": "unix"
       }
     },
     {
+      "tag": "internal",
+      "protocol": "http",
+      "listen": "/tmp/xray/internal.sock,666",
+      "settings": {
+        "allowTransparent": false
+      }
+    },
+    {
+      "tag": "entry-tcp",
+      "protocol": "tunnel",
+      "listen": "0.0.0.0",
+      "port": "$TLS_PORT",
+      "settings": {
+        "allowedNetwork": "tcp",
+        "rewriteAddress": "127.0.0.1"
+      },
+      "streamSettings": {
+        "sockopt": {
+          "tcpFastOpen": true
+        }
+      },
+      "sniffing": {
+        "enabled": true,
+        "routeOnly": true,
+        "destOverride": ["tls"]
+      }
+    },
+    {
+      "tag": "entry-quic",
+      "protocol": "tunnel",
+      "listen": "0.0.0.0",
+      "port": "$QUIC_PORT",
+      "settings": {
+        "allowedNetwork": "udp",
+        "rewriteAddress": "127.0.0.1"
+      },
+      "sniffing": {
+        "enabled": true,
+        "routeOnly": true,
+        "destOverride": ["quic"]
+      }
+    },
+    {
+      "tag": "entry-dtls",
+      "protocol": "tunnel",
+      "listen": "0.0.0.0",
+      "port": "$DTLS_PORT",
+      "settings": {
+        "allowedNetwork": "udp",
+        "rewriteAddress": "127.0.0.1"
+      }
+    },
+    {
       "tag": "vless-tcp",
       "protocol": "vless",
-      "listen": "/tmp/xray/xray.sock,766",
+      "listen": "127.0.0.1",
+      "port": 1443,
       "settings": {
         "decryption": "none",
         "clients": [],
         "fallbacks": [
           {
-            "dest": "@ws",
-            "path": "/ws"
+            "dest": "@vless-xhttp",
+            "name": "$VLESS_XHTTP_SNI"
           },
           {
-            "dest": "/tmp/nginx/fallback.sock"
+            "dest": "/tmp/bypasshub/granian.sock"
           }
         ]
       },
       "streamSettings": {
-        "network": "tcp",
+        "method": "raw",
         "security": "tls",
         "tlsSettings": {
-          "rejectUnknownSni": false,
+          "enableSessionResumption": true,
           "minVersion": "1.3",
-          "cipherSuites": "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256",
+          "certificates": [
+            {
+              "certificateFile": "/etc/letsencrypt/live/$DOMAIN/fullchain.pem",
+              "keyFile": "/etc/letsencrypt/live/$DOMAIN/privkey.pem"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tag": "vless-xhttp",
+      "protocol": "vless",
+      "listen": "@vless-xhttp",
+      "settings": {
+        "decryption": "none",
+        "clients": []
+      },
+      "streamSettings": {
+        "method": "xhttp",
+        "security": "none",
+        "xhttpSettings": {
+          "mode": "auto"
+        }
+      }
+    },
+    {
+      "tag": "hysteria",
+      "protocol": "hysteria",
+      "listen": "127.0.0.1",
+      "port": 2443,
+      "settings": {
+        "version": 2,
+        "users": []
+      },
+      "streamSettings": {
+        "method": "hysteria",
+        "security": "tls",
+        "tlsSettings": {
           "certificates": [
             {
               "certificateFile": "/etc/letsencrypt/live/$DOMAIN/fullchain.pem",
@@ -77,24 +206,40 @@
             }
           ]
         },
-        "sockopt": {
-          "tcpFastOpen": true
+        "hysteriaSettings": {
+          "version": 2,
+          "masquerade": {
+            "insecure": true,
+            "type": "proxy",
+            "url": "/tmp/bypasshub/granian.sock"
+          }
         }
       }
     },
     {
-      "tag": "vless-ws",
-      "protocol": "vless",
-      "listen": "@ws",
+      "tag": "masque",
+      "protocol": "masque",
+      "listen": "127.0.0.1",
+      "port": 3443,
       "settings": {
-        "decryption": "none",
-        "clients": []
+        "users": [],
+        "address": ["10.11.0.1/16"]
       },
       "streamSettings": {
-        "network": "ws",
-        "security": "none",
-        "wsSettings": {
-          "path": "/ws"
+        "method": "masque",
+        "security": "tls",
+        "tlsSettings": {
+          "minVersion": "1.3",
+          "alpn": [
+            "h2",
+            "h3"
+          ],
+          "certificates": [
+            {
+              "certificateFile": "/etc/letsencrypt/live/$DOMAIN/fullchain.pem",
+              "keyFile": "/etc/letsencrypt/live/$DOMAIN/privkey.pem"
+            }
+          ]
         }
       }
     }
@@ -103,7 +248,23 @@
     {
       "tag": "freedom",
       "protocol": "freedom",
-      "domainStrategy": "UseIP"
+      "settings": {
+        "finalRules": [
+          {
+            "action": "block",
+            "ip": [
+              "geoip:private",
+              "127.0.0.0/8"
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "sockopt": {
+          "tcpFastOpen": true,
+          "domainStrategy": "ForceIP"
+        }
+      }
     },
     {
       "tag": "blackhole",
@@ -113,7 +274,42 @@
       "tag": "bind",
       "protocol": "dns",
       "settings": {
-        "address": "bind"
+        "rewriteAddress": "bind"
+      }
+    },
+    {
+      "tag": "vless",
+      "protocol": "freedom",
+      "settings": {
+        "redirect": ":1443"
+      }
+    },
+    {
+      "tag": "hysteria",
+      "protocol": "freedom",
+      "settings": {
+        "redirect": ":2443"
+      }
+    },
+    {
+      "tag": "masque",
+      "protocol": "freedom",
+      "settings": {
+        "redirect": ":3443"
+      }
+    },
+    {
+      "tag": "ocserv-tcp",
+      "protocol": "freedom",
+      "settings": {
+        "redirect": "ocserv:$TLS_PORT"
+      }
+    },
+    {
+      "tag": "ocserv-udp",
+      "protocol": "freedom",
+      "settings": {
+        "redirect": "ocserv:$DTLS_PORT"
       }
     }
   ]

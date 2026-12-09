@@ -1,16 +1,9 @@
 from typing import Any
+from http import HTTPStatus
 from collections.abc import Sequence
 
-from starlette.status import HTTP_400_BAD_REQUEST, HTTP_500_INTERNAL_SERVER_ERROR
-
+from .log import _BaseFormatter
 from .types import SerializedError
-from .constants import XrayService, OpenConnectService
-
-SQLITE_CONSTRAINT_FOREIGNKEY = 787
-SQLITE_CONSTRAINT_PRIMARYKEY = 1555
-SQLITE_CONSTRAINT_UNIQUE = 2067
-
-UNIX_SOCKET_FAILURE = (FileNotFoundError, ConnectionRefusedError, BlockingIOError)
 
 
 class BaseError(Exception):
@@ -28,21 +21,26 @@ class BaseError(Exception):
             `ValueError` will be raised if value is not an exception.
         `payload`:
             The serializable value that could be stored for any use case.
+        `expose_payload`:
+            Whether the `payload` attribute should be included in the
+            serialized version of the exception.
     """
 
     def __init__(
         self,
         message: str,
         code: int,
-        http_code: int,
         *,
+        http_code: HTTPStatus | None = None,
         cause: BaseException | None = None,
         payload: Any = None,
+        expose_payload: bool = True,
     ) -> None:
         self.message = message
         self.code = code
         self.http_code = http_code
         self.payload = payload
+        self.expose_payload = expose_payload
         if cause:
             if not isinstance(cause, Exception):
                 raise ValueError(
@@ -50,25 +48,47 @@ class BaseError(Exception):
                 )
             self.__cause__ = cause
 
-    def __str__(self) -> str:
-        return self.message
+    def __str__(self, *, indent: int = 0) -> str:
+        parts = [self.message]
+        if indent == 0:
+            parts.insert(0, f"[{self.__class__.__name__}] ")
+
+        if isinstance(self.payload, dict):
+            if payload_str := " ".join(
+                f"{k}={_BaseFormatter._format_value(v)}"
+                for k, v in self.payload.items()
+            ):
+                parts.append(f" | {payload_str}")
+        elif self.payload is not None:
+            parts.append(f" | payload={self.payload!r}")
+
+        if cause := self.__cause__:
+            stack = [(cause, 1)]
+            while stack:
+                exception, extra_indent = stack.pop(0)
+                indentation = indent + extra_indent
+
+                if isinstance(exception, ExceptionGroup):
+                    message = exception.message
+                    stack[0:0] = [
+                        (exception, extra_indent + 1)
+                        for exception in exception.exceptions
+                    ]
+                elif isinstance(exception, BaseError):
+                    message = exception.__str__(indent=indentation)
+                else:
+                    message = str(exception) or repr(exception)
+
+                parts.append(
+                    "\n{}↳ [{}] {}".format(
+                        "  " * indentation, exception.__class__.__name__, message
+                    )
+                )
+
+        return "".join(parts)
 
     def __repr__(self) -> str:
-        if cause := self.__cause__:
-            return "".join(
-                [
-                    f"{self.message} due to:\n",
-                    *(
-                        f"\t- {exception}\n"
-                        for exception in (
-                            cause.exceptions
-                            if isinstance(cause, ExceptionGroup)
-                            else (cause,)
-                        )
-                    ),
-                ]
-            ).rstrip()
-        return self.message
+        return f"{self.__class__.__name__}(message={self.message!r}, code={self.code})"
 
     def _serialize_exception(
         self, exception: Exception, _group: str | None = None
@@ -80,7 +100,12 @@ class BaseError(Exception):
             ]
             return errors[0] if len(errors) == 1 else errors
 
-        serialized = {"type": exception.__class__.__name__, "message": str(exception)}
+        serialized = {
+            "type": exception.__class__.__name__,
+            "message": exception.message
+            if isinstance(exception, BaseError)
+            else str(exception),
+        }
         if _group:
             serialized["group"] = _group
         if isinstance(exception, BaseError):
@@ -88,7 +113,7 @@ class BaseError(Exception):
             if exception.__cause__:
                 cause = self._serialize_exception(exception.__cause__)
                 serialized["cause"] = cause if type(cause) is list else [cause]
-            if exception.payload is not None:
+            if exception.payload is not None and exception.expose_payload:
                 serialized["payload"] = exception.payload
 
         return serialized
@@ -102,7 +127,7 @@ class BaseError(Exception):
     def create_exception_group(
         message: str, exceptions: Sequence[Exception] | Exception | None
     ) -> ExceptionGroup | None:
-        """Wraps the given exceptions inside of an `ExceptionGroup`"""
+        """Wraps the given exceptions inside of an `ExceptionGroup`."""
         if exceptions:
             if isinstance(exceptions, Exception):
                 if isinstance(exceptions, ExceptionGroup):
@@ -114,9 +139,9 @@ class BaseError(Exception):
 class UnexpectedError(BaseError):
     """Unexpected error happened."""
 
-    def __init__(self, **kwargs) -> None:
+    def __init__(self, message: str = "Unexpected error happened", **kwargs) -> None:
         super().__init__(
-            "Unexpected error happened", 0, HTTP_500_INTERNAL_SERVER_ERROR, **kwargs
+            message, 0, http_code=HTTPStatus.INTERNAL_SERVER_ERROR, **kwargs
         )
 
     def serialize(self) -> list[SerializedError]:
@@ -138,167 +163,8 @@ class UnexpectedError(BaseError):
         return super().serialize()
 
 
-class InvalidUsernameError(BaseError):
-    """Username is not valid."""
+class AlreadyRunningError(BaseError):
+    """The task is already running."""
 
-    def __init__(self, username: str = "", **kwargs) -> None:
-        super().__init__(
-            f"Username {username and f"'{username}' "}is not valid",
-            1,
-            HTTP_400_BAD_REQUEST,
-            **kwargs,
-        )
-
-
-class InvalidCredentialsError(BaseError):
-    """User credentials is not valid."""
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__(
-            "User credentials is not valid",
-            2,
-            HTTP_400_BAD_REQUEST,
-            **kwargs,
-        )
-
-
-class UserExistError(BaseError):
-    """User already exists."""
-
-    def __init__(self, username: str = "", **kwargs) -> None:
-        super().__init__(
-            f"User {username and f"'{username}' "}already exists",
-            3,
-            HTTP_400_BAD_REQUEST,
-            **kwargs,
-        )
-
-
-class UserNotExistError(BaseError):
-    """User does not exist."""
-
-    def __init__(self, username: str = "", **kwargs) -> None:
-        super().__init__(
-            f"User {username and f"'{username}' "}does not exist",
-            4,
-            HTTP_400_BAD_REQUEST,
-            **kwargs,
-        )
-
-
-class UUIDOverlapError(BaseError):
-    """Cannot create the user due to overlapped UUIDs."""
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__(
-            "Cannot create the user due to overlapped UUIDs",
-            5,
-            HTTP_500_INTERNAL_SERVER_ERROR,
-            **kwargs,
-        )
-
-
-class UsersCapacityError(BaseError):
-    """Cannot create the user due to capacity limit."""
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__(
-            "Cannot create the user due to capacity limit",
-            6,
-            HTTP_400_BAD_REQUEST,
-            **kwargs,
-        )
-
-
-class ActiveUsersCapacityError(UsersCapacityError):
-    """Cannot create the user due to capacity limit."""
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__(**kwargs)
-        self.code = 7
-
-
-class NoTrafficLimitError(BaseError):
-    """Cannot add extra traffic for the user with unlimited traffic plan."""
-
-    def __init__(self, username: str = "", **kwargs) -> None:
-        super().__init__(
-            f"Cannot add extra traffic {username and f"for the user '{username}' "}"
-            "when plan has no traffic limit",
-            9,
-            HTTP_400_BAD_REQUEST,
-            **kwargs,
-        )
-
-
-class XrayTimeoutError(BaseError):
-    """Failed to communicate with `Xray-core` service."""
-
-    ALIAS = XrayService.ALIAS
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__(
-            f"Failed to communicate with '{self.ALIAS}' proxy server",
-            10,
-            HTTP_500_INTERNAL_SERVER_ERROR,
-            **kwargs,
-        )
-
-
-class OpenConnectTimeoutError(BaseError):
-    """Failed to communicate with `OpenConnect` service."""
-
-    ALIAS = OpenConnectService.ALIAS
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__(
-            f"Failed to communicate with '{self.ALIAS}' VPN server",
-            11,
-            HTTP_500_INTERNAL_SERVER_ERROR,
-            **kwargs,
-        )
-
-
-class SynchronizationError(BaseError):
-    """Failed to reflect the changes to the related services."""
-
-    GROUP_MESSAGE = "User Synchronization Task Group"
-
-    def __init__(
-        self,
-        message: str | None = None,
-        *,
-        cause: Sequence[Exception] | Exception | None = None,
-        **kwargs,
-    ) -> None:
-        super().__init__(
-            message or "Failed to reflect the changes to the related services",
-            12,
-            HTTP_500_INTERNAL_SERVER_ERROR,
-            cause=self.create_exception_group(self.GROUP_MESSAGE, cause),
-            **kwargs,
-        )
-
-
-class NoActivePlanError(BaseError):
-    """User does not have an active plan."""
-
-    def __init__(self, username: str = "", **kwargs) -> None:
-        super().__init__(
-            f"User {username and f"'{username}' "}does not have an active plan",
-            13,
-            HTTP_400_BAD_REQUEST,
-            **kwargs,
-        )
-
-
-class StateSynchronizerTimeout(BaseError):
-    """Failed to communicate with process state synchronizer server."""
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__(
-            "Failed to communicate with process state synchronizer server",
-            14,
-            HTTP_500_INTERNAL_SERVER_ERROR,
-            **kwargs,
-        )
+    def __init__(self, message: str = "The task is already running", **kwargs) -> None:
+        super().__init__(message, 1, http_code=HTTPStatus.CONFLICT, **kwargs)

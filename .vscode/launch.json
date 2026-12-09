@@ -1,0 +1,13 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Python: bypasshub",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "bypasshub.__main__",
+            "console": "integratedTerminal",
+            "justMyCode": false
+        }
+    ]
+}

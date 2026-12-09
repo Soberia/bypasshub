@@ -1,15 +1,13 @@
-ARG PYTHON_VERSION=3.12
-ARG XRAY_VERSION=1.8.13
+ARG PYTHON_VERSION=3.15
+ARG XRAY_VERSION=26.11.9
 
-FROM python:$PYTHON_VERSION-slim AS packages
-ARG PYTHON_VERSION
-ARG XRAY_VERSION
+FROM python:${PYTHON_VERSION}-slim AS packages
+ARG PYTHON_VERSION XRAY_VERSION
 COPY . /usr/local/src/bypasshub/bypasshub/
-COPY --chmod=655 build.sh /usr/local/sbin/
-RUN apt-get update && apt-get install -y wget; \
-    build.sh;
+COPY --chmod=755 build.sh /usr/local/sbin/
+RUN build.sh
 
-FROM python:$PYTHON_VERSION-slim
+FROM python:${PYTHON_VERSION}-slim
 LABEL org.opencontainers.image.title=BypassHub
 COPY --from=packages /usr/local/lib/ /usr/local/lib/
 COPY --from=packages /usr/local/bin/bypasshub /usr/local/bin/bypasshub

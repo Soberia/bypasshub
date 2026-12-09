@@ -4,14 +4,12 @@ from ..types import Traffic
 
 
 class BaseService(ABC):
-    @classmethod
     @property
     @abstractmethod
     def NAME(cls) -> str:
         """The service's name."""
         raise NotImplementedError()
 
-    @classmethod
     @property
     @abstractmethod
     def ALIAS(cls) -> str:

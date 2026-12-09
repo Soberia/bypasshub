@@ -5,20 +5,20 @@ from fastapi import APIRouter, Depends, Query
 
 from .user import user_not_exist_response_model
 from ..dependencies import get_manager, validate_username
-from ...managers import Manager
-from ...types import Credentials, Plan, ReservedPlan, PlanHistory, Traffic
+from ...core import types
+from ...core.manager import Manager
 
 router = APIRouter(prefix="/info")
 
 
 @router.get("/users", tags=["info"], summary="The list of all the users")
 async def users(manager: Annotated[Manager, Depends(get_manager)]) -> list[str]:
-    return manager.usernames
+    return await manager.repository.execute(manager.repository.get_usernames)
 
 
 @router.get("/capacity", tags=["info"], summary="The count of all the users")
 async def capacity(manager: Annotated[Manager, Depends(get_manager)]) -> int:
-    return manager.capacity
+    return await manager.repository.execute(manager.repository.get_capacity)
 
 
 @router.get(
@@ -27,7 +27,7 @@ async def capacity(manager: Annotated[Manager, Depends(get_manager)]) -> int:
     summary="The count of all the users that have an active plan",
 )
 async def active_capacity(manager: Annotated[Manager, Depends(get_manager)]) -> int:
-    return manager.active_capacity
+    return await manager.repository.execute(manager.repository.get_active_capacity)
 
 
 @router.get(
@@ -40,8 +40,10 @@ async def credentials(
     manager: Annotated[Manager, Depends(get_manager)],
     *,
     username: Annotated[str, Depends(validate_username)],
-) -> Credentials:
-    return manager.get_credentials(username)
+) -> types.Credentials:
+    return await manager.repository.execute(
+        manager.repository.get_credentials, username
+    )
 
 
 @router.get(
@@ -54,8 +56,8 @@ async def plan(
     manager: Annotated[Manager, Depends(get_manager)],
     *,
     username: Annotated[str, Depends(validate_username)],
-) -> Plan:
-    return manager.get_plan(username)
+) -> types.Plan:
+    return await manager.repository.execute(manager.repository.get_plan, username)
 
 
 @router.get(
@@ -68,8 +70,10 @@ async def reserved_plan(
     manager: Annotated[Manager, Depends(get_manager)],
     *,
     username: Annotated[str, Depends(validate_username)],
-) -> ReservedPlan | None:
-    return manager.get_reserved_plan(username)
+) -> types.ReservedPlan | None:
+    return await manager.repository.execute(
+        manager.repository.get_reserved_plan, username
+    )
 
 
 @router.get(
@@ -86,8 +90,10 @@ async def plan_history(
         int | None,
         Query(description=("The plan identifier.")),
     ] = None,
-) -> list[PlanHistory]:
-    return manager.get_plan_history(username, id=id)
+) -> list[types.PlanHistory]:
+    return await manager.repository.execute(
+        manager.repository.get_plan_history, username, id=id
+    )
 
 
 @router.get(
@@ -100,8 +106,10 @@ async def total_traffic(
     manager: Annotated[Manager, Depends(get_manager)],
     *,
     username: Annotated[str, Depends(validate_username)],
-) -> Traffic:
-    return manager.get_total_traffic(username)
+) -> types.Traffic:
+    return await manager.repository.execute(
+        manager.repository.get_total_traffic, username
+    )
 
 
 @router.get(
@@ -115,7 +123,9 @@ async def latest_activity(
     *,
     username: Annotated[str, Depends(validate_username)],
 ) -> datetime | None:
-    return manager.get_latest_activity(username)
+    return await manager.repository.execute(
+        manager.repository.get_latest_activity, username
+    )
 
 
 @router.get(
@@ -130,14 +140,16 @@ async def latest_activities(
         datetime | None,
         Query(
             description=(
-                "The date range filter in `ISO 8601` format or `UNIX timestamp`."
-                " If specified, only the activity dates beyond the specified"
-                " date will be included."
+                "The date range filter in `ISO 8601` format or `UNIX timestamp`. "
+                "If specified, only the activity dates beyond the specified "
+                "date will be included."
             ),
         ),
     ] = None,
 ) -> dict[str, datetime]:
-    return manager.get_latest_activities(from_date)
+    return await manager.repository.execute(
+        manager.repository.get_latest_activities, from_date
+    )
 
 
 @router.get(
@@ -151,15 +163,15 @@ async def is_exist(
     *,
     username: Annotated[str, Depends(validate_username)],
 ) -> bool:
-    return manager.is_exist(username)
+    return await manager.repository.execute(manager.repository.is_exist, username)
 
 
 @router.get(
     "/has-active-plan",
     tags=["info"],
     summary=(
-        "Whether the user has an active plan"
-        " (A plan is considered active when still has time and traffic)"
+        "Whether the user has an active plan "
+        "(A plan is considered active when still has time and traffic)"
     ),
     responses=user_not_exist_response_model,
 )
@@ -168,7 +180,9 @@ async def has_active_plan(
     *,
     username: Annotated[str, Depends(validate_username)],
 ) -> bool:
-    return manager.has_active_plan(username)
+    return await manager.repository.execute(
+        manager.repository.has_active_plan, username
+    )
 
 
 @router.get(
@@ -182,7 +196,9 @@ async def has_active_plan_time(
     *,
     username: Annotated[str, Depends(validate_username)],
 ) -> bool:
-    return manager.has_active_plan_time(username)
+    return await manager.repository.execute(
+        manager.repository.has_active_plan_time, username
+    )
 
 
 @router.get(
@@ -196,7 +212,9 @@ async def has_active_plan_traffic(
     *,
     username: Annotated[str, Depends(validate_username)],
 ) -> bool:
-    return manager.has_active_plan_traffic(username)
+    return await manager.repository.execute(
+        manager.repository.has_active_plan_traffic, username
+    )
 
 
 @router.get(
@@ -210,7 +228,9 @@ async def has_unlimited_time(
     *,
     username: Annotated[str, Depends(validate_username)],
 ) -> bool:
-    return manager.has_unlimited_time_plan(username)
+    return await manager.repository.execute(
+        manager.repository.has_unlimited_time_plan, username
+    )
 
 
 @router.get(
@@ -224,7 +244,9 @@ async def has_unlimited_traffic(
     *,
     username: Annotated[str, Depends(validate_username)],
 ) -> bool:
-    return manager.has_unlimited_traffic_plan(username)
+    return await manager.repository.execute(
+        manager.repository.has_unlimited_traffic_plan, username
+    )
 
 
 @router.get(
@@ -233,18 +255,18 @@ async def has_unlimited_traffic(
     summary="Whether the count of all the users is bigger than the capacity limit",
 )
 async def has_no_capacity(manager: Annotated[Manager, Depends(get_manager)]) -> bool:
-    return manager.has_no_capacity()
+    return await manager.repository.execute(manager.repository.has_no_capacity)
 
 
 @router.get(
     "/has-no-active-capacity",
     tags=["info"],
     summary=(
-        "Whether the count of all the users that have"
-        " an active plan is bigger than the capacity limit"
+        "Whether the count of all the users that have "
+        "an active plan is bigger than the capacity limit"
     ),
 )
 async def has_no_active_capacity(
     manager: Annotated[Manager, Depends(get_manager)],
 ) -> bool:
-    return manager.has_no_active_capacity()
+    return await manager.repository.execute(manager.repository.has_no_active_capacity)

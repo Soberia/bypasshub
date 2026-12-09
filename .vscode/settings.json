@@ -1,0 +1,14 @@
+{
+    "files.exclude": {
+        "**/.venv": true,
+        "**/.ruff_cache": true,
+        "**/*.egg-info": true,
+        "**/__pycache__": true
+    },
+    "python.analysis.diagnosticSeverityOverrides": {
+        "reportImportCycles": "none"
+    },
+    "[python]": {
+        "editor.defaultFormatter": "charliermarsh.ruff"
+    }
+}

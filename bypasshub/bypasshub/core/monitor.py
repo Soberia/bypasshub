@@ -1,22 +1,24 @@
+import time
 import asyncio
 import logging
-from time import time
-from typing import Literal
+from typing import Literal, Final
 from collections.abc import Coroutine
 
 from . import errors
 from .types import Service
-from .config import config
-from .managers import Manager, Xray
-from .utils import gather, convert_time
+from .manager import Manager
 from .constants import ServiceStatus, ManagerReason
+from .services.xray import Xray
+from .. import utils
+from ..config import config
+from ..cleanup import Cleanup
 
-TASK_NAME_PREFIX = "monitor"
-TASK_GROUP_MESSAGE = "User Monitor Task Group"
+TASK_NAME_PREFIX: Final[str] = "monitor"
+TASK_GROUP_MESSAGE: Final[str] = "User Monitor Task Group"
 
-monitor_interval = config["main"]["monitor_interval"]
-monitor_passive_steps = config["main"]["monitor_passive_steps"]
-monitor_zombies = config["main"]["monitor_zombies"]
+monitor_interval = config["core"]["monitor_interval"]
+monitor_passive_steps = config["core"]["monitor_passive_steps"]
+monitor_zombies = config["core"]["monitor_zombies"]
 logger = logging.getLogger(__name__)
 
 
@@ -30,12 +32,13 @@ class Monitor(Manager):
             The interval in seconds to wait for tracking users traffic usage
             and remove them from the services if they do not have an active plan.
             `ValueError` will be raised if value is not a positive number.
-            The default value is equal to `monitor_interval` property of the
+            The default value is equal to ``monitor_interval`` property of the
             configuration file.
+
         `steps`:
             The services synchronization with the database interval.
             This interval is calculated by multiplying the passed value to
-            the `monitor_interval` parameter.
+            the ``monitor_interval`` parameter.
             The default value is equal to `monitor_passive_steps` property
             of the configuration file.
             `ValueError` will be raised if value is not a positive number.
@@ -43,7 +46,7 @@ class Monitor(Manager):
 
     def __init__(
         self,
-        interval: int | float = monitor_interval,
+        interval: float = monitor_interval,
         steps: int = monitor_passive_steps,
     ) -> None:
         super().__init__()
@@ -54,8 +57,8 @@ class Monitor(Manager):
         elif self.steps <= 0:
             raise ValueError("The 'steps' parameter should be greater than zero")
 
-        self._task = None
-        self._idle = None
+        self._idle: bool | None = None
+        self._task: asyncio.Task | None = None
         self._counted_steps = 0
         self._services_stats = {
             service.ALIAS: {"status": ServiceStatus.CONNECTED, "time": 0}
@@ -84,75 +87,53 @@ class Monitor(Manager):
             downlink = traffic["downlink"]
             session_traffic_usage = uplink + downlink
 
-            try:
-                plan = self.get_plan(username)
-            except errors.UserNotExistError:
-                if monitor_zombies:
-                    with self._access_state():
-                        if username in self._state["users"]:
-                            continue
-
-                    no_log = False
-                    if isinstance(service, Xray):
-                        if session_traffic_usage > 0:
-                            # Users on `Xray-core` doesn't disconnect immediately
-                            # after the API call and the connection still is open
-                            # until the idle timeout. Furthermore, `Xray-core` still
-                            # reports the traffic usage for the deleted users anyway.
-                            # Silently removing the user when the user still consumes
-                            # traffic is the best we can do.
-                            no_log = True
-                        else:
-                            # User didn't consume any more traffic
-                            continue
-
-                    if not no_log:
-                        logger.warning(
-                            f"User '{username}' is active on '{service.ALIAS}'"
-                            " but does not exist on the database"
-                        )
-                    await self._delete_user_by_service(
-                        service,
-                        username,
-                        ManagerReason.ZOMBIE_USER,
-                        silent=True,
-                        no_existence_log=no_log,
+            async with self._get_async_lock(username):
+                try:
+                    plan = await self.repository.execute(
+                        self.repository.update_traffic, username, uplink, downlink
                     )
+                except errors.UserNotExistError:
+                    if monitor_zombies:
+                        with self._access_state():
+                            if username in self._state["users"]:
+                                continue
 
-                continue
+                        no_log = False
+                        if isinstance(service, Xray):
+                            if session_traffic_usage > 0:
+                                # Users on `Xray-core` doesn't disconnect immediately
+                                # after the API call and the connection still is open
+                                # until the idle timeout. Furthermore, `Xray-core` still
+                                # reports traffic usage for the deleted users anyway.
+                                # Silently removing the user when the user still consumes
+                                # traffic is the best we can do.
+                                no_log = True
+                            else:
+                                # User didn't consume any more traffic
+                                continue
 
-            if session_traffic_usage > 0:
-                added_traffic_usage = added_extra_traffic_usage = 0
-                if not self._is_unlimited_traffic_plan(plan):
-                    plan_traffic = plan["plan_traffic"]
-                    previous_traffic_usage = plan["plan_traffic_usage"]
-                    added_traffic_usage = session_traffic_usage
-                    plan["plan_traffic_usage"] += added_traffic_usage
-                    if (
-                        plan["plan_extra_traffic"]
-                        and plan["plan_traffic_usage"] > plan_traffic
-                    ):
-                        added_traffic_usage = plan_traffic - previous_traffic_usage
-                        added_extra_traffic_usage = (
-                            session_traffic_usage - added_traffic_usage
-                        )
-                        plan["plan_traffic_usage"] = plan_traffic
-                        plan["plan_extra_traffic_usage"] += added_extra_traffic_usage
+                        if not no_log:
+                            logger.warning(
+                                f"User '{username}' is active on '{service.ALIAS}'"
+                                " but does not exist on the database"
+                            )
+                        with self._get_process_lock(username):
+                            await self._delete_user_by_service(
+                                service,
+                                username,
+                                ManagerReason.ZOMBIE_USER,
+                                silent=True,
+                                no_existence_log=no_log,
+                            )
 
-                # The database should be updated before asynchronous context switch
-                self._update_traffic(
-                    username,
-                    added_traffic_usage,
-                    added_extra_traffic_usage,
-                    uplink,
-                    downlink,
-                )
+                    continue
 
-            if not (
-                self.has_active_plan(username, plan=plan)
-                or self.activate_reserved_plan(username)
-            ):
-                async with self._get_async_lock(username):
+                if not (
+                    self.repository.has_active_plan(username, plan=plan)
+                    or await self.repository.execute(
+                        self.repository.activate_reserved_plan, username
+                    )
+                ):
                     with self._get_process_lock(username):
                         await self._delete_user_by_service(
                             service, username, ManagerReason.EXPIRED_PLAN, silent=True
@@ -175,8 +156,8 @@ class Monitor(Manager):
             try:
                 try:
                     if exceptions := (
-                        await gather(
-                            [
+                        await utils.gather(
+                            *[
                                 asyncio.create_task(task(**kwargs), name=name)
                                 for task, kwargs, name in tasks
                             ],
@@ -200,7 +181,7 @@ class Monitor(Manager):
                         interruption_errors.append(name)
                         if service["status"] == ServiceStatus.CONNECTED:
                             service["status"] = ServiceStatus.DISCONNECTED
-                            service["time"] = time()
+                            service["time"] = time.time()
                             logger.warning(
                                 f"Communication with '{name}' service is interrupted"
                             )
@@ -217,7 +198,10 @@ class Monitor(Manager):
                                 (
                                     "Communication with '{}' service is restored"
                                     " (was disconnected for ~'{}')"
-                                ).format(name, convert_time(time() - service["time"]))
+                                ).format(
+                                    name,
+                                    utils.convert_time(time.time() - service["time"]),
+                                )
                             )
             except ExceptionGroup as error:
                 logger.exception(error)
@@ -231,11 +215,11 @@ class Monitor(Manager):
         Raises:
             `RuntimeError`:
                 When called while the monitor procedure is already running
-                or after calling the ``self.stop()`` method.
+                or after calling the ``stop()`` method.
         """
         if self._task is not None:
             raise RuntimeError("The monitor procedure is already running")
-        elif self._closed:
+        elif self.is_closed:
             raise RuntimeError("The monitor procedure was stopped")
 
         tasks = [
@@ -248,6 +232,7 @@ class Monitor(Manager):
         ]
         tasks.append((self._passive_monitor, {}, f"{TASK_NAME_PREFIX}_passive"))
 
+        Cleanup.add(self.stop)
         self._task = asyncio.create_task(self._monitor(tasks), name=TASK_NAME_PREFIX)
         logger.info("The monitor procedure is started")
         return self._task
